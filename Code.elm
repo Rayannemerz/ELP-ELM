@@ -24,18 +24,17 @@ timeLimitSeconds =
 type Status
     = Loading
     | Playing
-    | Won String
-    | Lost String
+    | GameOver
 
 
 type alias Model =
     { motADeviner : String
     , definitions : List String
     , mot_propose : String
-    , message : String
     , statut : Status
     , error : Maybe String
     , timeLeft : Int
+    , score : Int
     }
 
 
@@ -44,10 +43,10 @@ init _ =
     ( { motADeviner = ""
       , definitions = []
       , mot_propose = ""
-      , message = ""
       , statut = Loading
       , error = Nothing
-            , timeLeft = timeLimitSeconds
+      , timeLeft = timeLimitSeconds
+      , score = 0
       }
     , Random.generate NouveauMot (Random.uniform "Monkey" [ "apple", "banana", "mouse" , "computer", "mountain" ,"river"] )
     )
@@ -107,9 +106,11 @@ update msg model =
 
         VerifierReponse ->
             if String.toLower (String.trim model.mot_propose) == String.toLower (String.trim model.motADeviner) then
-                ( { model | statut = Won model.motADeviner }, Cmd.none )
+                -- Si correct: augmente le score, génère un nouveau mot et réinitialise l'entrée
+                ( { model | score = model.score + 1, mot_propose = "" }, Random.generate NouveauMot (Random.uniform "apple" [ "banana", "computer", "mountain" ,"river","monkey","home"]) )
 
             else
+                -- Si incorrect: efface juste le champ d'entrée
                 ( { model | mot_propose = "" }, Cmd.none )
 
         Restart ->
@@ -119,6 +120,7 @@ update msg model =
                 , definitions = []
                 , error = Nothing
                 , timeLeft = timeLimitSeconds
+                , score = 0
               }
             , Random.generate NouveauMot (Random.uniform "apple" [ "banana", "computer", "mountain" ,"river","monkey","home"]) 
             )
@@ -127,7 +129,7 @@ update msg model =
             case model.statut of
                 Playing ->
                     if model.timeLeft <= 1 then
-                        ( { model | timeLeft = 0, statut = Lost model.motADeviner }, Cmd.none )
+                        ( { model | timeLeft = 0, statut = GameOver }, Cmd.none )
 
                     else
                         ( { model | timeLeft = model.timeLeft - 1 }, Cmd.none )
@@ -187,7 +189,16 @@ contenu acc =
 
 view : Model -> Html Msg
 view model =
-    div [ style "padding" "20px", style "font-family" "sans-serif" ]
+    div [ style "padding" "20px", style "font-family" "sans-serif" 
+        , style "min-height" "100vh"
+        , style "background-image" "url('https://upload.wikimedia.org/wikipedia/commons/thumb/b/b9/Logo_INSA_Lyon_%282014%29.svg/2560px-Logo_INSA_Lyon_%282014%29.svg.png'), url('https://upload.wikimedia.org/wikipedia/commons/thumb/8/8f/Love_Heart_with_arrow.svg/250px-Love_Heart_with_arrow.svg.png')"
+        , style "background-size" "15%, 15%"
+        , style "background-position" "95% 3%, 95% 97%"
+        , style "background-attachment" "fixed"
+        , style "background-repeat" "no-repeat, no-repeat"
+        ]
+    
+    
         (h1 [] [ text "Guess It!" ]
             :: (case model.error of
                     Just err ->
@@ -203,7 +214,7 @@ view model =
                     Playing ->
                         div []
                             [ div [ style "margin" "10px 0", style "font-weight" "bold" ]
-                                [ text ("Time left: " ++ String.fromInt model.timeLeft ++ "s") ]
+                                [ text ("Score: " ++ String.fromInt model.score ++ " | Time left: " ++ String.fromInt model.timeLeft ++ "s") ]
                             , h3 [] [ text "Meanings" ]
                             , ul [] (List.map (\d -> li [] [ text d ]) model.definitions)
                             , div [ style "margin-top" "20px" ]
@@ -214,16 +225,10 @@ view model =
                                 ]
                             ]
 
-                    Won word ->
+                    GameOver ->
                         div []
-                            [ h2 [ style "color" "green" ] [ text ("BRAVO ! The word was : " ++ word) ]
-                            , button [ onClick Restart ] [ text "Restart" ]
-                            ]
-
-                    Lost word ->
-                        div []
-                            [ h2 [ style "color" "crimson" ] [ text ("Time's up! The word was: " ++ word) ]
-                            , button [ onClick Restart ] [ text "Restart" ]
+                            [ h2 [ style "color" "crimson" ] [ text ("Game Over! Final Score: " ++ String.fromInt model.score) ]
+                            , button [ onClick Restart ] [ text "Play Again" ]
                             ]
                ]
         )
