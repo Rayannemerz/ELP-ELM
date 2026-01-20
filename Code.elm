@@ -5,20 +5,27 @@ import Html exposing (..)
 import Html.Attributes exposing (..)
 import Html.Events exposing (..)
 import Http
-import Json.Decode as Decode
 import Random
 import String
+import Parser exposing (..)
+import Time
 
 
 main : Program () Model Msg
 main =
-    Browser.element { init = init, update = update, view = view, subscriptions = \_ -> Sub.none }
+    Browser.element { init = init, update = update, view = view, subscriptions = subscriptions }
+
+
+timeLimitSeconds : Int
+timeLimitSeconds =
+    30
 
 
 type Status
     = Loading
     | Playing
     | Won String
+    | Lost String
 
 
 type alias Model =
@@ -28,6 +35,7 @@ type alias Model =
     , message : String
     , statut : Status
     , error : Maybe String
+    , timeLeft : Int
     }
 
 
@@ -39,29 +47,57 @@ init _ =
       , message = ""
       , statut = Loading
       , error = Nothing
+            , timeLeft = timeLimitSeconds
       }
-    , Random.generate NouveauMot (Random.uniform "house" [ "apple", "banana", "mouse" ])
+    , Random.generate NouveauMot (Random.uniform "Monkey" [ "apple", "banana", "mouse" , "computer", "mountain" ,"river"] )
     )
 
 
 type Msg
     = NouveauMot String
     | VerifierReponse
-    | GetDefinition (Result Http.Error (List String))
+    | GetDefinition (Result Http.Error String)
     | ChangerReponse String
     | Restart
+    | Tick Time.Posix
+
+
+subscriptions : Model -> Sub Msg
+subscriptions model =
+    case model.statut of
+        Playing ->
+            Time.every 1000 Tick
+
+        _ ->
+            Sub.none
 
 
 update : Msg -> Model -> ( Model, Cmd Msg )
 update msg model =
     case msg of
         NouveauMot mot ->
-            ( { model | motADeviner = mot }, Http.get { url = "https://api.dictionaryapi.dev/api/v2/entries/en/" ++ mot, expect = Http.expectJson GetDefinition definitionDecoder } )
+            ( { model
+                | motADeviner = mot
+                , definitions = []
+                , mot_propose = ""
+                , error = Nothing
+                , statut = Loading
+                , timeLeft = timeLimitSeconds
+              }
+            , Http.get
+                { url = "https://api.dictionaryapi.dev/api/v2/entries/en/" ++ mot
+                , expect = Http.expectString GetDefinition
+                }
+            )
 
         GetDefinition result ->
             case result of
-                Ok defs ->
-                    ( { model | definitions = defs, statut = Playing }, Cmd.none )
+                Ok chain ->
+                    case run mainParser chain of
+                        Ok defs -> 
+                            ( { model | definitions = defs, statut = Playing }, Cmd.none )
+                        Err _ ->
+                            ( { model | error = Just "Erreur de parsing" }, Cmd.none )
 
                 Err _ ->
                     ( { model | error = Just "Erreur de chargement" }, Cmd.none )
@@ -77,22 +113,76 @@ update msg model =
                 ( { model | mot_propose = "" }, Cmd.none )
 
         Restart ->
-            ( { model | statut = Loading, mot_propose = "" }, Random.generate NouveauMot (Random.uniform "apple" [ "banana", "computer", "mountain" ]) )
-
-
-definitionDecoder : Decode.Decoder (List String)
-definitionDecoder =
-    Decode.list
-        (Decode.field "meanings"
-            (Decode.list
-                (Decode.field "definitions"
-                    (Decode.list
-                        (Decode.field "definition" Decode.string)
-                    )
-                )
+            ( { model
+                | statut = Loading
+                , mot_propose = ""
+                , definitions = []
+                , error = Nothing
+                , timeLeft = timeLimitSeconds
+              }
+            , Random.generate NouveauMot (Random.uniform "apple" [ "banana", "computer", "mountain" ,"river","monkey","home"]) 
             )
-        )
-        |> Decode.map (List.concat >> List.concat)
+
+        Tick _ ->
+            case model.statut of
+                Playing ->
+                    if model.timeLeft <= 1 then
+                        ( { model | timeLeft = 0, statut = Lost model.motADeviner }, Cmd.none )
+
+                    else
+                        ( { model | timeLeft = model.timeLeft - 1 }, Cmd.none )
+
+                _ ->
+                    ( model, Cmd.none )
+
+
+mainParser : Parser (List String)
+mainParser =
+    Parser.loop [] scannerStep
+
+scannerStep : List String -> Parser (Step (List String) (List String))
+scannerStep defs =
+    oneOf
+    [
+        succeed (\def -> Loop (def :: defs)) 
+            |. symbol "\"definition\""
+            |. spaces
+            |. symbol ":"
+            |. spaces
+            |= parseJsonString
+        , end
+            |> Parser.map (\_ -> Done (List.reverse defs))
+        ,
+            chompIf (\_ -> True)
+            |> Parser.map (\_ -> Loop defs)
+    ]
+
+parseJsonString : Parser String
+parseJsonString =
+    succeed identity
+        |. symbol "\""
+        |= Parser.loop "" contenu
+
+contenu : String -> Parser (Step String String)
+contenu acc =
+    oneOf
+    [
+        succeed (Done acc)
+            |. symbol "\""
+        ,
+            succeed (\c-> Loop (acc ++ String.fromChar c))
+                |. symbol "\\"
+                |= oneOf
+                    [symbol "\"" |> Parser.map (\_-> '"')
+                    , symbol "\\" |> Parser.map (\_-> '\\')
+                    , symbol "/" |> Parser.map (\_-> '/')
+                    , chompIf (\_ -> True) |> Parser.map (\_-> '?')
+                    ]
+        ,
+            chompWhile (\c-> c /= '"' && c /= '\\')
+                |> getChompedString
+                |> Parser.map (\s-> Loop (acc ++ s))
+    ]
 
 
 view : Model -> Html Msg
@@ -108,11 +198,13 @@ view model =
                )
             ++ [ case model.statut of
                     Loading ->
-                        text "Chargement..."
+                        text "Loading..."
 
                     Playing ->
                         div []
-                            [ h3 [] [ text "Meanings" ]
+                            [ div [ style "margin" "10px 0", style "font-weight" "bold" ]
+                                [ text ("Time left: " ++ String.fromInt model.timeLeft ++ "s") ]
+                            , h3 [] [ text "Meanings" ]
                             , ul [] (List.map (\d -> li [] [ text d ]) model.definitions)
                             , div [ style "margin-top" "20px" ]
                                 [ label [] [ text "Type in to guess" ]
@@ -124,8 +216,14 @@ view model =
 
                     Won word ->
                         div []
-                            [ h2 [ style "color" "green" ] [ text ("BRAVO ! C'était : " ++ word) ]
-                            , button [ onClick Restart ] [ text "Rejouer" ]
+                            [ h2 [ style "color" "green" ] [ text ("BRAVO ! The word was : " ++ word) ]
+                            , button [ onClick Restart ] [ text "Restart" ]
+                            ]
+
+                    Lost word ->
+                        div []
+                            [ h2 [ style "color" "crimson" ] [ text ("Time's up! The word was: " ++ word) ]
+                            , button [ onClick Restart ] [ text "Restart" ]
                             ]
                ]
         )
